@@ -15,7 +15,9 @@ import NIOPosix
 public class SnmpSender/*: ChannelInboundHandler*/ {
     public typealias InboundIn = AddressedEnvelope<ByteBuffer>
     
-    static let snmpPort = 161
+    /// UDP port used for SNMP requests. Defaults to the standard port 161.
+    /// Change it to query agents listening on a non-standard port.
+    public static var snmpPort = 161
     /// This is a singleton for sending and receiving Snmp traffic
     /// It is automatically started up by any application that incorporates SnmpKit
     public static let shared: SnmpSender? = try? SnmpSender()
