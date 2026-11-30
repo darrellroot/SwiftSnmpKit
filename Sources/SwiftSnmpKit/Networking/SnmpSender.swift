@@ -124,12 +124,12 @@ public class SnmpSender/*: ChannelInboundHandler*/ {
     ///   Warning: triggering the same continuation twice will trigger a crash.
     internal func sent(message: SnmpV1Message, continuation: CheckedContinuation<Result<SnmpVariableBinding, Error>, Never>) {
         let requestId = message.requestId
-        snmpRequests[requestId] = continuation
+        setRequest(continuation, id: requestId)
         Task.detached {
             SnmpError.debug("task detached starting")
             try? await Task.sleep(nanoseconds: SnmpSender.snmpTimeout * 1_000_000_000)
             SnmpError.debug("sleep complete")
-            if let continuation = self.snmpRequests.removeValue(forKey: requestId) {
+            if let continuation = self.takeRequest(id: requestId) {
                 continuation.resume(with: .success(.failure(SnmpError.noResponse)))
             }
             SnmpError.debug("continuation complete")
@@ -138,11 +138,10 @@ public class SnmpSender/*: ChannelInboundHandler*/ {
     }
 
     internal func received(message: SnmpV1Message) {
-        guard let continuation = snmpRequests[message.requestId] else {
+        guard let continuation = takeRequest(id: message.requestId) else {
             SnmpError.log("unable to find snmp request \(message.requestId)")
             return
         }
-        snmpRequests[message.requestId] = nil
         guard message.errorStatus == 0 && message.variableBindings.count > 0 else {
             SnmpError.debug("received SNMP error for request \(message.requestId)")
             continuation.resume(with: .success(.failure(SnmpError.snmpResponseError)))
