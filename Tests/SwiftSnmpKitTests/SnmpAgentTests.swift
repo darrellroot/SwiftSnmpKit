@@ -8,29 +8,40 @@
 import XCTest
 import SwiftSnmpKit
 
-/// This set of tests requires you to setup a SNMP agent in your network
-/// Preferably with a SNMPv3 user per authentication type (see testUsers)
+/// This set of tests requires a SNMP agent.
+/// By default it uses the lab agent at 192.168.4.120 on port 161.
+/// To run against another agent, set these environment variables:
+///   SWIFTSNMPKIT_TEST_AGENT         host or IP of the agent
+///   SWIFTSNMPKIT_TEST_PORT          UDP port of the agent (default 161)
+///   SWIFTSNMPKIT_TEST_SKIP_SHA256   set to 1 if the agent has no cisco256 SHA-256 user
+///   SWIFTSNMPKIT_TEST_MAX_SECONDS   limit for the timing tests (default 0.2)
+/// scripts/test-agent/run-agent-tests.sh sets these up for a local snmpd.
 class SnmpAgentTests: XCTestCase {
-    let agent = "192.168.4.120"
+    private static let environment = ProcessInfo.processInfo.environment
+    let agent = SnmpAgentTests.environment["SWIFTSNMPKIT_TEST_AGENT"] ?? "192.168.4.120"
     let community = "public"
+    let maxSeconds = Double(SnmpAgentTests.environment["SWIFTSNMPKIT_TEST_MAX_SECONDS"] ?? "") ?? 0.2
     struct V3parameters {
         let username: String
         let authPassword: String?
         let authentication: SnmpV3Authentication
         let privacyPassword: String?
     }
-    let testUsers: [V3parameters] = [
-        V3parameters(username: "ciscouser", authPassword: nil, authentication: .noAuth, privacyPassword: nil),
-        V3parameters(username: "ciscoauth", authPassword: "authkey1auth", authentication: .sha1, privacyPassword: nil),
-        V3parameters(username: "cisco256", authPassword: "cisco256password", authentication: .sha256, privacyPassword: nil),
-        V3parameters(username: "ciscoprivuser", authPassword: "authpassword", authentication: .sha1, privacyPassword: "privpassword"),
-
-    ]
+    let testUsers: [V3parameters] = {
+        let skipSha256 = SnmpAgentTests.environment["SWIFTSNMPKIT_TEST_SKIP_SHA256"] == "1"
+        return [
+            V3parameters(username: "ciscouser", authPassword: nil, authentication: .noAuth, privacyPassword: nil),
+            V3parameters(username: "ciscoauth", authPassword: "authkey1auth", authentication: .sha1, privacyPassword: nil),
+            V3parameters(username: "cisco256", authPassword: "cisco256password", authentication: .sha256, privacyPassword: nil),
+            V3parameters(username: "ciscoprivuser", authPassword: "authpassword", authentication: .sha1, privacyPassword: "privpassword"),
+        ].filter { !(skipSha256 && $0.authentication == .sha256) }
+    }()
 
     override func setUpWithError() throws {
         // setting short timeout for tests
         // particularly timeout tests
         SnmpSender.snmpTimeout = 1
+        SnmpSender.snmpPort = Int(SnmpAgentTests.environment["SWIFTSNMPKIT_TEST_PORT"] ?? "") ?? 161
     }
 
     override func tearDownWithError() throws {
@@ -41,7 +52,7 @@ class SnmpAgentTests: XCTestCase {
         let startTime = Date()
         try await self.testV2Get1()
         let duration = Date().timeIntervalSince(startTime)
-        XCTAssert(duration < 0.2)
+        XCTAssert(duration < maxSeconds)
     }
     func testV2Get1() async throws {
         let oid = "1.3.6.1.2.1.1.1.0"
@@ -101,7 +112,7 @@ class SnmpAgentTests: XCTestCase {
         let startTime = Date()
         try await self.testv3sha1()
         let duration = Date().timeIntervalSince(startTime)
-        XCTAssert(duration < 0.2)
+        XCTAssert(duration < maxSeconds)
         print("duration \(duration)")
         return
     }
