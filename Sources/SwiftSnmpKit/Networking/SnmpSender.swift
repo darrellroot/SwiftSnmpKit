@@ -38,6 +38,17 @@ public class SnmpSender/*: ChannelInboundHandler*/ {
     /// that must be called when the reply is received.  The continuation
     /// could also be triggered by a timeout.  Triggering the same continuation twice will trigger a crash.
     private var snmpRequests: [Int32:CheckedContinuation<Result<SnmpVariableBinding, Error>, Never>] = [:]
+    /// Serializes all access to snmpRequests. Requests are added from callers, removed by the
+    /// network receive path, and removed by timeout tasks, which can run concurrently.
+    private let snmpRequestsQueue = DispatchQueue(label: "SwiftSnmpKit.snmpRequests")
+
+    private func setRequest(_ continuation: CheckedContinuation<Result<SnmpVariableBinding, Error>, Never>, id: Int32) {
+        snmpRequestsQueue.sync { snmpRequests[id] = continuation }
+    }
+
+    private func takeRequest(id: Int32) -> CheckedContinuation<Result<SnmpVariableBinding, Error>, Never>? {
+        snmpRequestsQueue.sync { snmpRequests.removeValue(forKey: id) }
+    }
     
     /// Key is SNMP Agent hostname or IP in String format
     /// Value is SnmpEngineBoots Int as reported by SNMP agent
@@ -73,12 +84,12 @@ public class SnmpSender/*: ChannelInboundHandler*/ {
     ///   Warning: triggering the same continuation twice will trigger a crash.
     internal func sent(message: SnmpV2Message, continuation: CheckedContinuation<Result<SnmpVariableBinding, Error>, Never>) {
         let requestId = message.requestId
-        snmpRequests[requestId] = continuation
+        setRequest(continuation, id: requestId)
         Task.detached {
             SnmpError.debug("task detached starting")
             try? await Task.sleep(nanoseconds: SnmpSender.snmpTimeout * 1_000_000_000)
             SnmpError.debug("sleep complete")
-            if let continuation = self.snmpRequests.removeValue(forKey: requestId) {
+            if let continuation = self.takeRequest(id: requestId) {
                 continuation.resume(with: .success(.failure(SnmpError.noResponse)))
             }
             SnmpError.debug("continuation complete")
@@ -93,12 +104,12 @@ public class SnmpSender/*: ChannelInboundHandler*/ {
     ///   Warning: triggering the same continuation twice will trigger a crash.
     internal func sent(message: SnmpV3Message, continuation: CheckedContinuation<Result<SnmpVariableBinding, Error>, Never>) {
         let requestId = message.messageId
-        snmpRequests[requestId] = continuation
+        setRequest(continuation, id: requestId)
         Task.detached {
             SnmpError.debug("task detached starting")
             try? await Task.sleep(nanoseconds: SnmpSender.snmpTimeout * 1_000_000_000)
             SnmpError.debug("sleep complete")
-            if let continuation = self.snmpRequests.removeValue(forKey: requestId) {
+            if let continuation = self.takeRequest(id: requestId) {
                 continuation.resume(with: .success(.failure(SnmpError.noResponse)))
             }
             SnmpError.debug("continuation complete")
@@ -142,12 +153,11 @@ public class SnmpSender/*: ChannelInboundHandler*/ {
     }
 
     internal func received(message: SnmpV2Message) {
-        guard let continuation = snmpRequests[message.requestId] else {
+        guard let continuation = takeRequest(id: message.requestId) else {
             SnmpError.log("unable to find snmp request \(message.requestId)")
             return
         }
         guard message.errorStatus == 0 && message.variableBindings.count > 0 else {
-            snmpRequests[message.requestId] = nil
             SnmpError.debug("received SNMP error for request \(message.requestId)")
             continuation.resume(with: .success(.failure(SnmpError.snmpResponseError)))
             return
@@ -156,17 +166,15 @@ public class SnmpSender/*: ChannelInboundHandler*/ {
         for variableBinding in message.variableBindings {
             output.append(variableBinding.description)
         }
-        snmpRequests[message.requestId] = nil
         SnmpError.debug("about to continue \(continuation)")
         continuation.resume(with: .success(.success(message.variableBindings.first!)))
     }
     
     internal func received(message: SnmpV3Message) {
-        guard let continuation = snmpRequests[message.messageId] else {
+        guard let continuation = takeRequest(id: message.messageId) else {
             SnmpError.log("unable to find snmp request \(message.messageId)")
             return
         }
-        snmpRequests[message.messageId] = nil
         let snmpPdu = message.snmpPdu
         guard snmpPdu.errorStatus == 0 && snmpPdu.variableBindings.count > 0 else {
             SnmpError.debug("received SNMP error for request \(message.messageId)")
@@ -214,7 +222,6 @@ public class SnmpSender/*: ChannelInboundHandler*/ {
         for variableBinding in snmpPdu.variableBindings {
             output.append(variableBinding.description)
         }
-        snmpRequests[message.messageId] = nil
         snmpRequestToHost[message.messageId] = nil
         SnmpError.debug("about to continue \(continuation)")
         continuation.resume(with: .success(.success(snmpPdu.variableBindings.first!)))
