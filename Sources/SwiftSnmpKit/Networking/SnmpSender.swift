@@ -148,7 +148,7 @@ public class SnmpSender/*: ChannelInboundHandler*/ {
             return
         }
         SnmpError.debug("about to continue \(continuation)")
-        continuation.resume(with: .success(.success(message.variableBindings.first!)))
+        continuation.resume(with: .success(.success(message.variableBindings)))
     }
 
     internal func received(message: SnmpV2Message) {
@@ -252,10 +252,11 @@ public class SnmpSender/*: ChannelInboundHandler*/ {
         } catch (let error) {
             return .failure(error)
         }
-        return await withCheckedContinuation { continuation in
+        let result: Result<[SnmpVariableBinding], Error> = await withCheckedContinuation { continuation in
             SnmpError.debug("adding snmpRequests \(snmpMessage.requestId)")
             sent(message: snmpMessage, continuation: continuation)
         }
+        return firstBinding(result)
     }
 
     /// Sends a SNMPv2c Get request asynchronously and adds the requestID to the list of expected responses
