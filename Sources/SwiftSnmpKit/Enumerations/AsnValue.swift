@@ -545,6 +545,8 @@ public enum AsnValue: Equatable, CustomStringConvertible, AsnData {
             return "\(value)"
         case .noSuchObject:
             return "NoSuchObject"
+        case .noSuchInstance:
+            return "NoSuchInstance"
         case .endOfMibView:
             return "EndOfMibView"
         
