@@ -29,6 +29,7 @@ public enum AsnValue: Equatable, CustomStringConvertible, AsnData {
     case snmpGetNext(SnmpPdu)
     case snmpReport(SnmpPdu)
     case noSuchObject
+    case noSuchInstance
     case ipv4(UInt32)
     case counter32(UInt32)
     case gauge32(UInt32)
@@ -66,10 +67,10 @@ public enum AsnValue: Equatable, CustomStringConvertible, AsnData {
             return Data([UInt8(length)])
         }
         var octetsReversed: [UInt8] = []
-        var power = 0
-        while (length >= SnmpUtils.powerOf256(power)) {
-            octetsReversed.append(UInt8(length / SnmpUtils.powerOf256(power)))
-            power += 1
+        var remainingLength = length
+        while remainingLength > 0 {
+            octetsReversed.append(UInt8(remainingLength % 256))
+            remainingLength = remainingLength / 256
         }
         
         let firstOctet = UInt8(octetsReversed.count | 0b10000000)
@@ -223,6 +224,8 @@ public enum AsnValue: Equatable, CustomStringConvertible, AsnData {
             return timeData
         case .noSuchObject:
             return Data([0x80,0x00])
+        case .noSuchInstance:
+            return Data([0x81,0x00])
         case .ipv4(let value):
             var ipv4Data = Data(capacity: 6)
             ipv4Data[0] = 0x40
@@ -427,6 +430,9 @@ public enum AsnValue: Equatable, CustomStringConvertible, AsnData {
         case 0x80:
             self = .noSuchObject
             return
+        case 0x81:
+            self = .noSuchInstance
+            return
         case 0x82:
             self = .endOfMibView
             return
@@ -488,6 +494,65 @@ public enum AsnValue: Equatable, CustomStringConvertible, AsnData {
         return length
     }
     
+    public var stringValue: String {
+        switch self {
+            
+        case .endOfContent:
+            return "EndOfContent"
+        case .integer(let integer):
+            return "\(integer)"
+        case .bitString(let bitString):
+            return "\(bitString)"
+        case .octetString(let octetString):
+            if let text = String(data: octetString, encoding: .utf8) {
+                return "\(text)"
+            } else {
+                return "\(octetString.hexdump)"
+            }
+        case .oid(let oid):
+            return "\(oid)"
+        case .null:
+            return "Null"
+        case .sequence(let contents):
+            var result = ""
+            for content in contents {
+                result += "  \(content)\n"
+            }
+            return result
+        case .ia5(let string):
+            return "\(string)"
+        case .snmpResponse(let pdu):
+            return "\(pdu)"
+        case .snmpGet(let pdu):
+            return "\(pdu)"
+        case .snmpGetNext(let pdu):
+            return "\(pdu)"
+        case .snmpReport(let pdu):
+            return "\(pdu)"
+        case .ipv4(let address):
+            let octet1 = (address & 0xff000000) >> 24
+            let octet2 = (address & 0x00ff0000) >> 16
+            let octet3 = (address & 0x0000ff00) >> 8
+            let octet4 = (address & 0x000000ff)
+            return "\(octet1).\(octet2).\(octet3).\(octet4)"
+        case .counter32(let value):
+            return "\(value)"
+        case .gauge32(let value):
+            return "\(value)"
+        case .timeticks(let ticks):
+            return "\(ticks)"
+        case .counter64(let value):
+            return "\(value)"
+        case .noSuchObject:
+            return "NoSuchObject"
+        case .noSuchInstance:
+            return "NoSuchInstance"
+        case .endOfMibView:
+            return "EndOfMibView"
+        
+        }
+    }
+    
     public var description: String {
         switch self {
             
@@ -539,6 +604,8 @@ public enum AsnValue: Equatable, CustomStringConvertible, AsnData {
             return "Counter64: \(value)"
         case .noSuchObject:
             return "NoSuchObject"
+        case .noSuchInstance:
+            return "NoSuchInstance"
         case .endOfMibView:
             return "EndOfMibView"
 
