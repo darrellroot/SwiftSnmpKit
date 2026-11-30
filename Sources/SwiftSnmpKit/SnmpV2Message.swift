@@ -55,6 +55,15 @@ public struct SnmpV2Message: AsnData, CustomDebugStringConvertible {
     ///   - command: SNMP command. Could be get or getNext.  Replies are not valid for this initializer.
     ///   - oid: The SNMP OID to be requested
     public init(version: SnmpVersion = .v2c, community: String, command: SnmpPduType, oid: SnmpOid) {
+        self.init(version: version, community: community, command: command, oids: [oid])
+    }
+    /// This initializer is used to create SNMP Messages for transmission with one or more OIDs
+    /// - Parameters:
+    ///   - version: SNMP version.  Default is v2c
+    ///   - community: SNMP community
+    ///   - command: SNMP command. Could be get or getNext.  Replies are not valid for this initializer.
+    ///   - oids: The SNMP OIDs to be requested
+    public init(version: SnmpVersion = .v2c, community: String, command: SnmpPduType, oids: [SnmpOid]) {
         self.version = version
         self.community = community
         self.command = command
@@ -63,8 +72,7 @@ public struct SnmpV2Message: AsnData, CustomDebugStringConvertible {
 
         self.errorStatus = 0
         self.errorIndex = 0
-        let variableBinding = SnmpVariableBinding(oid: oid)
-        self.variableBindings = [variableBinding]
+        self.variableBindings = oids.map { SnmpVariableBinding(oid: $0) }
     }
     /// Creates SNMP message data structure from the data encapsulated inside a UDP SNMP reply.
     ///

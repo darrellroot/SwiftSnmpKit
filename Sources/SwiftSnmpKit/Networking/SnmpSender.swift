@@ -37,16 +37,16 @@ public class SnmpSender/*: ChannelInboundHandler*/ {
     /// This is a record of outstanding SNMP requests and the continuation
     /// that must be called when the reply is received.  The continuation
     /// could also be triggered by a timeout.  Triggering the same continuation twice will trigger a crash.
-    private var snmpRequests: [Int32:CheckedContinuation<Result<SnmpVariableBinding, Error>, Never>] = [:]
+    private var snmpRequests: [Int32:CheckedContinuation<Result<[SnmpVariableBinding], Error>, Never>] = [:]
     /// Serializes all access to snmpRequests. Requests are added from callers, removed by the
     /// network receive path, and removed by timeout tasks, which can run concurrently.
     private let snmpRequestsQueue = DispatchQueue(label: "SwiftSnmpKit.snmpRequests")
 
-    private func setRequest(_ continuation: CheckedContinuation<Result<SnmpVariableBinding, Error>, Never>, id: Int32) {
+    private func setRequest(_ continuation: CheckedContinuation<Result<[SnmpVariableBinding], Error>, Never>, id: Int32) {
         snmpRequestsQueue.sync { snmpRequests[id] = continuation }
     }
 
-    private func takeRequest(id: Int32) -> CheckedContinuation<Result<SnmpVariableBinding, Error>, Never>? {
+    private func takeRequest(id: Int32) -> CheckedContinuation<Result<[SnmpVariableBinding], Error>, Never>? {
         snmpRequestsQueue.sync { snmpRequests.removeValue(forKey: id) }
     }
     
@@ -82,7 +82,7 @@ public class SnmpSender/*: ChannelInboundHandler*/ {
     ///   - message: SNMPv2 message that was sent
     ///   - continuation: The continuation to trigger
     ///   Warning: triggering the same continuation twice will trigger a crash.
-    internal func sent(message: SnmpV2Message, continuation: CheckedContinuation<Result<SnmpVariableBinding, Error>, Never>) {
+    internal func sent(message: SnmpV2Message, continuation: CheckedContinuation<Result<[SnmpVariableBinding], Error>, Never>) {
         let requestId = message.requestId
         setRequest(continuation, id: requestId)
         Task.detached {
@@ -102,7 +102,7 @@ public class SnmpSender/*: ChannelInboundHandler*/ {
     ///   - message: SNMPv3 message that was sent
     ///   - continuation: The continuation to trigger
     ///   Warning: triggering the same continuation twice will trigger a crash.
-    internal func sent(message: SnmpV3Message, continuation: CheckedContinuation<Result<SnmpVariableBinding, Error>, Never>) {
+    internal func sent(message: SnmpV3Message, continuation: CheckedContinuation<Result<[SnmpVariableBinding], Error>, Never>) {
         let requestId = message.messageId
         setRequest(continuation, id: requestId)
         Task.detached {
@@ -122,7 +122,7 @@ public class SnmpSender/*: ChannelInboundHandler*/ {
     ///   - message: SNMPv1 message that was sent
     ///   - continuation: The continuation to trigger
     ///   Warning: triggering the same continuation twice will trigger a crash.
-    internal func sent(message: SnmpV1Message, continuation: CheckedContinuation<Result<SnmpVariableBinding, Error>, Never>) {
+    internal func sent(message: SnmpV1Message, continuation: CheckedContinuation<Result<[SnmpVariableBinding], Error>, Never>) {
         let requestId = message.requestId
         setRequest(continuation, id: requestId)
         Task.detached {
@@ -166,7 +166,7 @@ public class SnmpSender/*: ChannelInboundHandler*/ {
             output.append(variableBinding.description)
         }
         SnmpError.debug("about to continue \(continuation)")
-        continuation.resume(with: .success(.success(message.variableBindings.first!)))
+        continuation.resume(with: .success(.success(message.variableBindings)))
     }
     
     internal func received(message: SnmpV3Message) {
@@ -223,7 +223,7 @@ public class SnmpSender/*: ChannelInboundHandler*/ {
         }
         snmpRequestToHost[message.messageId] = nil
         SnmpError.debug("about to continue \(continuation)")
-        continuation.resume(with: .success(.success(snmpPdu.variableBindings.first!)))
+        continuation.resume(with: .success(.success(snmpPdu.variableBindings)))
     }
     
     /// Sends a SNMPv1 Get request asynchronously and adds the requestID to the list of expected responses
@@ -266,14 +266,30 @@ public class SnmpSender/*: ChannelInboundHandler*/ {
     ///   - oid: SnmpOid to be requested
     /// - Returns: Result(SnmpVariableBinding or SnmpError)
     public func send(host: String, command: SnmpPduType, community: String, oid: String) async -> Result<SnmpVariableBinding,Error> {
-        guard let oid = SnmpOid(oid) else {
+        firstBinding(await send(host: host, command: command, community: community, oids: [oid]))
+    }
+
+    /// Sends a SNMPv2c Get request for one or more OIDs in a single message
+    /// - Parameters:
+    ///   - host: IPv4, IPv6, or hostname in String format
+    ///   - command: A SnmpPduType.  At this time we only support .getRequest and .getNextRequest
+    ///   - community: SNMPv2c community in String format
+    ///   - oids: SNMP OIDs in string format
+    /// - Returns: Result(array of SnmpVariableBinding or SnmpError)
+    public func send(host: String, command: SnmpPduType, community: String, oids: [String]) async -> Result<[SnmpVariableBinding],Error> {
+        let snmpOids = oids.compactMap { SnmpOid($0) }
+        guard !snmpOids.isEmpty, snmpOids.count == oids.count else {
             return .failure(SnmpError.invalidOid)
         }
+        return await sendV2(host: host, command: command, community: community, oids: snmpOids)
+    }
+
+    internal func sendV2(host: String, command: SnmpPduType, community: String, oids: [SnmpOid]) async -> Result<[SnmpVariableBinding],Error> {
         // At this time we only support SNMP get and getNext
         guard command == .getRequest || command == .getNextRequest else {
             return .failure(SnmpError.unsupportedType)
         }
-        let snmpMessage = SnmpV2Message(community: community, command: command, oid: oid)
+        let snmpMessage = SnmpV2Message(community: community, command: command, oids: oids)
         guard let remoteAddress = try? SocketAddress(ipAddress: host, port: SnmpSender.snmpPort) else {
             return .failure(SnmpError.invalidAddress)
         }
@@ -304,25 +320,50 @@ public class SnmpSender/*: ChannelInboundHandler*/ {
     ///   - tempPassword: SNMPv3 password if needed, or nil
     /// - Returns: Result(SnmpVariableBinding or SnmpError)
     public func send(host: String, userName: String, pduType: SnmpPduType, oid: String, authenticationType: SnmpV3Authentication = .noAuth, authPassword: String? = nil, privPassword: String? = nil) async -> Result<SnmpVariableBinding,Error> {
+        firstBinding(await send(host: host, userName: userName, pduType: pduType, oids: [oid], authenticationType: authenticationType, authPassword: authPassword, privPassword: privPassword))
+    }
+
+    /// Sends a SNMPv3 request for one or more OIDs asynchronously up to three times
+    /// - Parameters:
+    ///   - host: SNMP hostname, IPv4, or IPv6 address in string format
+    ///   - userName: SNMPv3 agent username
+    ///   - pduType: SNMP PDU request type
+    ///   - oids: SNMP OIDs in string format
+    ///   - authenticationType: SNMPv3 authentication type
+    ///   - authPassword: SNMPv3 authentication password if needed, or nil
+    ///   - privPassword: SNMPv3 privacy password if needed, or nil
+    /// - Returns: Result(array of SnmpVariableBinding or SnmpError)
+    public func send(host: String, userName: String, pduType: SnmpPduType, oids: [String], authenticationType: SnmpV3Authentication = .noAuth, authPassword: String? = nil, privPassword: String? = nil) async -> Result<[SnmpVariableBinding],Error> {
         guard pduType == .getRequest || pduType == .getNextRequest else {
             return .failure(SnmpError.unsupportedType)
         }
-        guard let oid = SnmpOid(oid) else {
+        let snmpOids = oids.compactMap { SnmpOid($0) }
+        guard !snmpOids.isEmpty, snmpOids.count == oids.count else {
             return .failure(SnmpError.invalidOid)
         }
         // attempt #1 (may get engineId)
-        let result1 = await self.sendV3(host: host, userName: userName, pduType: pduType, oid: oid, authenticationType: authenticationType, authPassword: authPassword, privPassword: privPassword)
+        let result1 = await self.sendV3(host: host, userName: userName, pduType: pduType, oids: snmpOids, authenticationType: authenticationType, authPassword: authPassword, privPassword: privPassword)
         guard case let .failure(_) = result1 else {
             return result1
         }
         // attempt #2 (may update time interval)
-        let result2 = await self.sendV3(host: host, userName: userName, pduType: pduType, oid: oid, authenticationType: authenticationType, authPassword: authPassword, privPassword: privPassword)
+        let result2 = await self.sendV3(host: host, userName: userName, pduType: pduType, oids: snmpOids, authenticationType: authenticationType, authPassword: authPassword, privPassword: privPassword)
         guard case let .failure(_) = result2 else {
             return result2
         }
         // attempt #3 (last chance!)
-        let result3 = await self.sendV3(host: host, userName: userName, pduType: pduType, oid: oid, authenticationType: authenticationType, authPassword: authPassword, privPassword: privPassword)
+        let result3 = await self.sendV3(host: host, userName: userName, pduType: pduType, oids: snmpOids, authenticationType: authenticationType, authPassword: authPassword, privPassword: privPassword)
         return result3
+    }
+
+    /// Maps a multi-binding result to the first binding, for the single-OID API
+    private func firstBinding(_ result: Result<[SnmpVariableBinding], Error>) -> Result<SnmpVariableBinding, Error> {
+        result.flatMap { bindings in
+            guard let first = bindings.first else {
+                return .failure(SnmpError.snmpResponseError)
+            }
+            return .success(first)
+        }
     }
     
     /// Sends a SNMPv3 Get request asynchronously ONCE and adds the requestID to the list of expected responses
@@ -333,12 +374,12 @@ public class SnmpSender/*: ChannelInboundHandler*/ {
     ///   - oid: SnmpOid to be requested
     ///   - privacyPassword: Setting this turns on AES encryption
     /// - Returns: Result(SnmpVariableBinding or SnmpError)
-    internal func sendV3(host: String, userName tempUserName: String, pduType: SnmpPduType, oid: SnmpOid, authenticationType tempAuthenticationType: SnmpV3Authentication = .noAuth, authPassword tempAuthPassword: String? = nil, privPassword tempPrivPassword: String? = nil) async -> Result<SnmpVariableBinding,Error> {
+    internal func sendV3(host: String, userName tempUserName: String, pduType: SnmpPduType, oids: [SnmpOid], authenticationType tempAuthenticationType: SnmpV3Authentication = .noAuth, authPassword tempAuthPassword: String? = nil, privPassword tempPrivPassword: String? = nil) async -> Result<[SnmpVariableBinding],Error> {
         // At this time we only support SNMP get and getNext
         guard pduType == .getRequest || pduType == .getNextRequest else {
             return .failure(SnmpError.unsupportedType)
         }
-        let variableBinding = SnmpVariableBinding(oid: oid)
+        let variableBindings = oids.map { SnmpVariableBinding(oid: $0) }
         let authenticationType: SnmpV3Authentication
         // send blank engineId if we don't know engineId
         var engineId: String
@@ -371,7 +412,7 @@ public class SnmpSender/*: ChannelInboundHandler*/ {
         let dateInterval = DateInterval(start: bootDate, end: Date())
         let engineTime = Int(dateInterval.duration)
         
-        guard var snmpMessage = SnmpV3Message(engineId: engineId, userName: userName, type: pduType, variableBindings: [variableBinding], authenticationType: authenticationType, authPassword: authPassword, privPassword: privPassword, engineBoots: engineBoots, engineTime: engineTime) else {
+        guard var snmpMessage = SnmpV3Message(engineId: engineId, userName: userName, type: pduType, variableBindings: variableBindings, authenticationType: authenticationType, authPassword: authPassword, privPassword: privPassword, engineBoots: engineBoots, engineTime: engineTime) else {
             return .failure(SnmpError.unexpectedSnmpPdu)
         }
 
