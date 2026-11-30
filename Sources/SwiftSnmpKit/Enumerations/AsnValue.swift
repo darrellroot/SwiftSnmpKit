@@ -550,6 +550,7 @@ public enum AsnValue: Equatable, CustomStringConvertible, AsnData {
         case .endOfMibView:
             return "EndOfMibView"
         
+        }
     }
     
     public var description: String {
