@@ -127,10 +127,16 @@ public struct SnmpPdu: Equatable, CustomStringConvertible, AsnData {
         let variableBindingPrefix = try AsnValue.prefixLength(data: data[(data.startIndex + pduPosition)...])
         pduPosition += variableBindingPrefix
         remainingVariableBindingOctets -= variableBindingPrefix
-        let variableBinding = try SnmpVariableBinding(data: data[(data.startIndex + pduPosition)...])
-        self.variableBindings = [variableBinding]
-        
-        //TODO for now we assume one variable binding per SNMP message
+        var bindings: [SnmpVariableBinding] = []
+        while remainingVariableBindingOctets > 0 {
+            let start = data.startIndex + pduPosition
+            let bindingLength = try AsnValue.pduLength(data: data[start...])
+            let variableBinding = try SnmpVariableBinding(data: data[start..<(start + bindingLength)])
+            bindings.append(variableBinding)
+            pduPosition += bindingLength
+            remainingVariableBindingOctets -= bindingLength
+        }
+        self.variableBindings = bindings
         
     }
     /// This prints out the SNMP PDU type and the OIDs and values of each variable binding.
